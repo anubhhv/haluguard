@@ -1,0 +1,14 @@
+# environments and caches
+.venv/
+__pycache__/
+.pytest_cache/
+.ipynb_checkpoints/
+.DS_Store
+
+# secrets, in case you ever add any
+.env
+
+# test and sample leftovers
+synthetic.jsonl
+demo_sample.html
+*.zip

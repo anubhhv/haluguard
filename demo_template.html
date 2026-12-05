@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HaluGuard: hallucination detection with selective abstention</title>
+<style>
+:root{--bg:#fff;--fg:#1a1a1a;--mut:#6b6b6b;--card:#f4f4f0;--ok:#1d7a46;--bad:#b3261e;--acc:#2f5bd8;--line:#d9d9d4}
+@media(prefers-color-scheme:dark){:root{--bg:#151515;--fg:#eee;--mut:#9a9a9a;--card:#212121;--ok:#52c283;--bad:#f0746c;--acc:#7da2ff;--line:#3a3a3a}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif}
+main{max-width:920px;margin:auto;padding:24px 16px 48px}h1{font-size:22px;margin:0 0 4px}h2{font-size:15px;margin:0 0 10px}
+.sub{color:var(--mut);margin:0 0 16px}.banner{background:#fff3cd;color:#664d03;padding:8px 12px;border-radius:8px;margin-bottom:16px;font-size:13px}
+.card{background:var(--card);border-radius:12px;padding:16px;margin-bottom:16px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-top:14px}
+.tile{background:var(--bg);border-radius:10px;padding:10px 12px}.tile b{display:block;font-size:22px}.tile span{color:var(--mut);font-size:12px}
+input[type=range]{width:100%}.row{display:flex;justify-content:space-between;gap:12px;font-size:14px}
+table{width:100%;border-collapse:collapse;font-size:14px}td,th{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line)}
+.list{max-height:420px;overflow:auto}.q{display:grid;grid-template-columns:1fr 64px 70px;gap:8px;padding:7px 4px;border-bottom:1px solid var(--line);align-items:center;font-size:13px}
+.q small{color:var(--mut)}.pill{font-size:11px;padding:2px 8px;border-radius:99px;text-align:center}
+.ans{background:color-mix(in srgb,var(--ok) 18%,transparent);color:var(--ok)}.abs{background:color-mix(in srgb,var(--mut) 20%,transparent);color:var(--mut)}
+.good{color:var(--ok)}.badc{color:var(--bad)}svg{width:100%;height:auto;display:block}.wrap{overflow-x:auto}
+</style></head><body><main>
+<h1>HaluGuard</h1>
+<p class="sub">An LLM that knows when to say "I don't know": uncertainty features, calibrated confidence, and a statistically certified abstention threshold.</p>
+<div id="banner"></div>
+<div class="card">
+  <h2>Choose your risk budget</h2>
+  <div class="row"><span>Max error rate among answered questions (α)</span><b id="alv"></b></div>
+  <input id="a" type="range" min="0" value="8" step="1">
+  <div class="tiles" id="tiles"></div>
+</div>
+<div class="card"><h2>Risk–coverage curve (held-out test set)</h2><div class="wrap"><svg id="chart" viewBox="0 0 420 250"></svg></div>
+<p class="sub" style="margin:6px 0 0;font-size:12px">Each point: answer only the most confident X% of questions, error rate on those. Dot = current α; dashed line = α.</p></div>
+<div class="card"><h2>How good is the uncertainty signal?</h2><div class="wrap"><table id="met"></table></div></div>
+<div class="card"><h2>Test questions, most to least confident</h2><div class="list" id="list"></div></div>
+<p class="sub" style="font-size:12px" id="foot"></p>
+</main>
+<script>
+const D=/*DATA*/null, $=id=>document.getElementById(id), pct=x=>(100*x).toFixed(1)+"%";
+const esc=s=>String(s).replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
+if(D.synthetic)$("banner").innerHTML='<div class="banner">Showing SYNTHETIC sample data. Run the pipeline and <code>make_demo.py</code> to see real model results.</div>';
+$("a").max=D.alphas.length-1;
+$("met").innerHTML="<tr><th>Signal</th><th>AUROC ↑</th><th>AURC ↓</th></tr>"+D.metrics.map(m=>`<tr><td>${m.name}</td><td>${m.auroc.toFixed(3)}</td><td>${m.aurc.toFixed(3)}</td></tr>`).join("")+`<tr><td colspan=3 style="color:var(--mut)">Calibration error (ECE) of combined score: ${D.ece.toFixed(3)}</td></tr>`;
+const rows=[...D.rows].sort((a,b)=>b.p-a.p);
+function render(){
+  const s=D.alphas[+$("a").value], thr=s.thr; $("alv").textContent=(100*s.alpha).toFixed(0)+"%";
+  const acc=rows.filter(r=>thr!==null&&r.p>=thr), errs=acc.filter(r=>!r.ok).length;
+  const cov=acc.length/rows.length, risk=acc.length?errs/acc.length:0;
+  const blocked=rows.filter(r=>!(thr!==null&&r.p>=thr)&&!r.ok).length, lost=rows.filter(r=>!(thr!==null&&r.p>=thr)&&r.ok).length;
+  const base=1-D.base_acc;
+  $("tiles").innerHTML=[[thr===null?"none":thr.toFixed(2),"confidence threshold"],[pct(cov),"questions answered"],
+   [acc.length?pct(risk):"n/a","error rate when answered"],[pct(base),"error rate without abstention"],
+   [blocked,"hallucinations blocked"],[lost,"correct answers withheld"]].map(t=>`<div class="tile"><b>${t[0]}</b><span>${t[1]}</span></div>`).join("");
+  const W=420,H=250,L=40,B=30,T=10,R=10,mx=Math.max(.5,...D.curve.risk)*1.05,X=c=>L+c*(W-L-R),Y=r=>H-B-r/mx*(H-B-T);
+  let g=`<line x1="${L}" y1="${H-B}" x2="${W-R}" y2="${H-B}" stroke="var(--line)"/><line x1="${L}" y1="${T}" x2="${L}" y2="${H-B}" stroke="var(--line)"/>`;
+  g+=`<polyline fill="none" stroke="var(--acc)" stroke-width="2" points="${D.curve.cov.map((c,i)=>X(c)+","+Y(D.curve.risk[i])).join(" ")}"/>`;
+  g+=`<line x1="${L}" x2="${W-R}" y1="${Y(s.alpha)}" y2="${Y(s.alpha)}" stroke="var(--bad)" stroke-dasharray="4 4"/>`;
+  if(thr!==null)g+=`<circle cx="${X(cov)}" cy="${Y(risk)}" r="5" fill="var(--bad)"/>`;
+  g+=`<text x="${W/2}" y="${H-6}" fill="var(--mut)" font-size="11" text-anchor="middle">coverage (fraction answered)</text><text x="12" y="${H/2}" fill="var(--mut)" font-size="11" transform="rotate(-90 12 ${H/2})" text-anchor="middle">error rate</text>`;
+  $("chart").innerHTML=g;
+  $("list").innerHTML=rows.map(r=>{const a=thr!==null&&r.p>=thr;return `<div class="q"><div>${esc(r.q)}<br><small>${a?"Answer: "+esc(r.a):"Abstained: \"I can't verify this.\""} · <span class="${r.ok?"good":"badc"}">model was ${r.ok?"right":"wrong"}</span></small></div><div>${pct(r.p)}</div><div class="pill ${a?"ans":"abs"}">${a?"answered":"abstained"}</div></div>`}).join("");
+  $("foot").textContent=`Threshold chosen on a calibration split; statistics above are on ${D.n_test} held-out test questions (of ${D.n}). Guarantee: with probability ≥ ${(100*(1-D.delta)).toFixed(0)}%, the error rate among answered questions is ≤ α (Clopper–Pearson bound, Bonferroni over a threshold grid, i.i.d. assumption). A "none" threshold means that α can't be certified with this data.`;
+}
+$("a").oninput=render;render();
+</script></body></html>
